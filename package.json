@@ -1,0 +1,12 @@
+{
+  "name": "tahminligi",
+  "version": "1.0.0",
+  "description": "Futbol skor tahmin ligi — bağımlılıksız Node.js + SQLite",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.15" },
+  "scripts": {
+    "start": "node --use-system-ca --disable-warning=ExperimentalWarning server.js",
+    "demo": "node --use-system-ca --disable-warning=ExperimentalWarning seed-demo.js"
+  }
+}
