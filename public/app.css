@@ -225,3 +225,12 @@ textarea { width: 100%; resize: vertical; min-height: 70px; }
 .admin-row .ctl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .admin-row input[type=number] { width: 56px; text-align: center; }
 @media (max-width: 700px) { .admin-row { grid-template-columns: 1fr; } .admin-row .ctl { justify-content: flex-start; } }
+/* Canlı skor */
+.chip.onair { background: rgba(239, 68, 68, .14); color: #ef4444; border-color: transparent; gap: 6px; }
+.chip.onair i { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; animation: blink 1.2s infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+.lsc { color: #ef4444; font-weight: 800; }
+.chip.lp { border-style: dashed; border-color: currentColor; }
+.lpts { color: #ef4444; font-size: 12px; font-weight: 800; }
+.live-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.alert.live-banner { background: rgba(239,68,68,.08); border-color: rgba(239,68,68,.3); }

@@ -46,14 +46,19 @@ const tbT = (t, size) => tb(t.short, t.color, t.color2, size, t.badge);
 const tbH = (m, size) => tb(m.home_short, m.home_c1, m.home_c2, size, m.home_badge);
 const tbA = (m, size) => tb(m.away_short, m.away_c1, m.away_c2, size, m.away_badge);
 const LIVE = new Set(['1H', 'HT', '2H', 'ET', 'BT', 'P', 'LIVE']);
-const statusChip = m => m.status === 'PST' ? '<span class="chip" style="color:var(--amber)">Ertelendi</span>'
+const liveMin = l => l.ht ? 'Devre arası' : `CANLI ${esc(l.minute)}`;
+const awaitingLive = m => m.home_score == null && !m.live && m.status !== 'PST' && Date.now() >= Date.parse(m.kickoff) - 6e4 && Date.now() < Date.parse(m.kickoff) + 3 * 36e5;
+const statusChip = m => (awaitingLive(m) ? '<span data-live hidden></span>' : '') + (m.live ? `<span class="chip onair"><i></i>${liveMin(m.live)}</span>`
+  : m.status === 'PST' ? '<span class="chip" style="color:var(--amber)">Ertelendi</span>'
   : m.status === 'CANC' ? '<span class="chip" style="color:var(--red)">İptal</span>'
-  : LIVE.has(m.status) ? `<span class="chip live">${m.status === 'HT' ? 'Devre arası' : 'Canlı'}</span>` : '';
+  : LIVE.has(m.status) && !m.finished ? `<span class="chip live">${m.status === 'HT' ? 'Devre arası' : 'Canlı'}</span>` : '');
 const KIND = { exact: 'Tam skor', diff: 'Gol farkı', result: 'Sonuç', miss: 'Bilemedi' };
-const ptsChip = p => p && p.points != null
+// Canlı maçta tahminin şu anki puanı (maç bitince kesinleşir)
+const liveChip = p => p && p.live ? `<span class="chip k-${p.live.kind} lp" title="Maç şu an böyle biterse (sürpriz bonusu hariç)">Şu an ${p.live.points > 0 ? '+' : ''}${p.live.points}</span>` : '';
+const ptsChip = p => p && p.points == null && p.live ? liveChip(p) : p && p.points != null
   ? `<span class="chip k-${p.kind}" title="${KIND[p.kind]}${p.surprise ? ' + sürpriz bonusu' : ''}${p.joker ? ' · joker ×2' : ''}">${KIND[p.kind]} ${p.points > 0 ? '+' : ''}${p.points}${p.joker ? ' ×2' : ''}${p.surprise ? ' ★' : ''}</span>` : '';
 const formDots = f => `<span class="form-dots">${(f || []).map(x => `<i class="${x}" title="${{ G: 'Galibiyet', B: 'Beraberlik', M: 'Mağlubiyet' }[x]}">${x}</i>`).join('')}</span>`;
-const scoreTxt = m => m.home_score != null ? `${m.home_score} - ${m.away_score}` : fmtTime(m.kickoff);
+const scoreTxt = m => (m.live || awaitingLive(m) ? '<span data-live hidden></span>' : '') + (m.home_score != null ? `${m.home_score} - ${m.away_score}` : m.live ? `<span class="lsc">${m.live.home} - ${m.live.away}</span>` : fmtTime(m.kickoff));
 const moveTxt = mv => mv == null ? '<span class="mv eq">yeni</span>' : mv > 0 ? `<span class="mv up">▲${mv}</span>` : mv < 0 ? `<span class="mv dn">▼${-mv}</span>` : '<span class="mv eq">–</span>';
 function distBar(d) {
   if (!d || !d.total || d.home == null) return '';
@@ -92,6 +97,24 @@ async function router() {
   view.innerHTML = '<div class="loading">Yükleniyor…</div>';
   try { await (routes[r] || pNotFound)(...args); window.scrollTo(0, 0); }
   catch (e) { view.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+  watchLive();
+}
+
+// Sayfada canlı (ya da az önce başlamış, sonucu gelmemiş) maç varsa sayfayı dakikada bir sessizce yenile
+let liveTimer = null;
+function watchLive() {
+  clearInterval(liveTimer); liveTimer = null;
+  if (/^#\/?admin/.test(location.hash) || !$('.onair, [data-live]', view)) return; // yönetimde yazılan sonuçlar silinmesin
+  liveTimer = setInterval(async () => {
+    if (document.hidden || (leaveGuard && leaveGuard()) || document.activeElement?.matches('input, textarea, select')) return;
+    const [r = '', ...args] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+    const y = window.scrollY;
+    timers.forEach(clearInterval); timers = [];
+    const nv = view.cloneNode(true); // içerik kalır, eski dinleyiciler düşer
+    view.replaceWith(nv); view = nv;
+    try { await (routes[r] || pNotFound)(...args); window.scrollTo(0, y); } catch { /* bir sonraki turda tekrar dener */ }
+    if (!$('.onair, [data-live]', view)) { clearInterval(liveTimer); liveTimer = null; }
+  }, 60000);
 }
 window.addEventListener('hashchange', () => {
   if (suppress) { suppress = false; return; }
@@ -172,9 +195,9 @@ async function pHome() {
     </div>
     <div>
       <div class="card">
-        <div class="row between"><h2>Genel sıralama</h2><a class="muted" href="#/puan">Tümü ›</a></div>
+        <div class="row between"><h2>Genel sıralama ${d.live ? '<span class="chip onair"><i></i>CANLI</span>' : ''}</h2><a class="muted" href="#/puan">Tümü ›</a></div>
         <div class="list">${d.top.map(r => `<div class="li"><span class="rk r${r.rank}">${r.rank}</span>${av(r)}
-          <a class="grow" href="#/profil/${r.id}" ${r.id === ME.id ? 'style="color:var(--ac);font-weight:700"' : ''}>${esc(r.display_name)}</a>${moveTxt(r.move)}<span class="pts">${r.pts}</span></div>`).join('') || '<div class="empty">Henüz puan yok</div>'}</div>
+          <a class="grow" href="#/profil/${r.id}" ${r.id === ME.id ? 'style="color:var(--ac);font-weight:700"' : ''}>${esc(r.display_name)}</a>${mvOf(r, d.live)}<span class="pts">${r.pts}${livePts(r)}</span></div>`).join('') || '<div class="empty">Henüz puan yok</div>'}</div>
       </div>
       <div class="card">
         <h2>Haftanın birincileri</h2>
@@ -214,7 +237,7 @@ async function pPredict(weekArg) {
           <input type="number" min="0" max="20" inputmode="numeric" data-s="${side}" value="${m.my ? m.my[side] : ''}" aria-label="${side === 'home' ? m.home_name : m.away_name} golü">
           <button type="button" data-st="${side}" data-d="-1" aria-label="Azalt">−</button></div>`).join('')}</div>`;
     return `<div class="mcard ${joker === m.id ? 'joker' : ''}" data-id="${m.id}">
-      <div class="mtop"><span>${fmtTime(m.kickoff)} ${statusChip(m)} · ${m.finished ? `<b style="color:var(--tx)">MS ${m.home_score}-${m.away_score}</b>` : m.locked ? '<span class="chip lock">Kilitli</span>' : `<span class="chip live" data-cd="${m.kickoff}">${countdown(m.kickoff)}</span>`}</span>
+      <div class="mtop"><span>${fmtTime(m.kickoff)} ${statusChip(m)} · ${m.finished ? `<b style="color:var(--tx)">MS ${m.home_score}-${m.away_score}</b>` : m.live ? `<b class="lsc">${m.live.home}-${m.live.away}</b>` : m.locked ? '<span class="chip lock">Kilitli</span>' : `<span class="chip live" data-cd="${m.kickoff}">${countdown(m.kickoff)}</span>`}</span>
         <a href="#/mac/${m.id}">${m.dist.total} tahmin · Detay ›</a></div>
       <div class="mrow">
         <div class="team">${tbH(m)}<span class="nm">${esc(m.home_name)}</span>${formDots(m.form.home)}</div>
@@ -315,14 +338,18 @@ async function pPredict(weekArg) {
 }
 
 // ---------- Sıralama ----------
-function boardTable(rows, { showMove = false, showSeason = false, kick = null } = {}) {
+const liveBanner = on => on ? '<div class="alert live-banner" data-live><span class="chip onair"><i></i>CANLI SIRALAMA</span> Oynanan maçların geçici puanları dahil (kırmızı). Maç bitince puanlar kesinleşir.</div>' : '';
+const livePts = r => r.live ? ` <span class="lpts" title="Oynanan maçlardan geçici puan">+${r.live}</span>` : '';
+const mvOf = (r, live) => live ? (r.liveMove == null ? (r.live ? '<span class="mv eq">yeni</span>' : '<span class="mv eq">–</span>') : moveTxt(r.liveMove)) : moveTxt(r.move);
+function boardTable(rows, { showMove = false, showSeason = false, kick = null, live = false } = {}) {
   if (!rows.length) return '<div class="empty">Bu kapsamda henüz puan yok.</div>';
+  showMove = showMove || live;
   return `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th>${showMove ? '<th></th>' : ''}<th>Oyuncu</th>
     <th class="num">Puan</th><th class="num" title="Tam skor">TS</th><th class="num" title="Gol farkı">GF</th><th class="num" title="Sadece sonuç">S</th>
     <th class="num" title="Sürpriz bonusu">★</th>${showSeason ? '<th class="num" title="Sezon tahmini puanı">Sezon</th>' : ''}<th class="num">Tahmin</th><th class="num">Ort.</th>${kick ? '<th></th>' : ''}</tr></thead>
-    <tbody>${rows.map(r => `<tr class="${r.id === ME.id ? 'me' : ''}"><td><span class="rk r${r.rank}">${r.rank}</span></td>${showMove ? `<td>${moveTxt(r.move)}</td>` : ''}
-      <td>${userLink(r)}</td><td class="num pts">${r.pts}</td><td class="num">${r.exact}</td><td class="num">${r.diff}</td><td class="num">${r.res}</td><td class="num">${r.sur}</td>
-      ${showSeason ? `<td class="num">${r.season || 0}</td>` : ''}<td class="num">${r.played}</td><td class="num">${r.played ? ((r.pts - (r.season || 0)) / r.played).toFixed(2) : '–'}</td>
+    <tbody>${rows.map(r => `<tr class="${r.id === ME.id ? 'me' : ''}"><td><span class="rk r${r.rank}">${r.rank}</span></td>${showMove ? `<td>${mvOf(r, live)}</td>` : ''}
+      <td>${userLink(r)}</td><td class="num pts">${r.pts}${livePts(r)}</td><td class="num">${r.exact}</td><td class="num">${r.diff}</td><td class="num">${r.res}</td><td class="num">${r.sur}</td>
+      ${showSeason ? `<td class="num">${r.season || 0}</td>` : ''}<td class="num">${r.played}</td><td class="num">${r.played ? ((r.pts - (r.season || 0) - (r.live || 0)) / r.played).toFixed(2) : '–'}</td>
       ${kick ? `<td>${kick(r)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
 }
 function podium(rows) {
@@ -349,8 +376,9 @@ async function pBoard(scope = 'overall', val = '', league = '') {
         <select id="lsel"><option value="">Tüm oyuncular</option>${d.leagues.map(l => `<option value="${l.id}" ${String(l.id) === league ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>
       </div>
     </div>
+    ${liveBanner(d.live)}
     ${podium(d.rows)}
-    <div class="card">${boardTable(d.rows, { showMove: d.scope === 'overall', showSeason: d.scope === 'overall' })}</div>`;
+    <div class="card">${boardTable(d.rows, { showMove: d.scope === 'overall', showSeason: d.scope === 'overall', live: d.live })}</div>`;
   $('#sv')?.addEventListener('change', e => location.hash = link(d.scope, e.target.value));
   $('#lsel').addEventListener('change', e => location.hash = link(d.scope, d.scope === 'week' ? d.week : d.scope === 'month' ? d.month : '', e.target.value));
 }
@@ -407,8 +435,9 @@ async function pLeague(id, scope = 'overall', week = '') {
       <button class="btn sm" id="copy">Davet mesajını kopyala</button></div></div>
     <div class="row between" style="margin-bottom:12px"><div class="tabs"><a href="#/lig/${id}" class="${d.scope === 'overall' ? 'on' : ''}">Genel</a><a href="#/lig/${id}/week/${d.week}" class="${d.scope === 'week' ? 'on' : ''}">Haftalık</a></div>
       ${d.scope === 'week' ? `<select id="wk">${Array.from({ length: d.maxWeek }, (_, i) => `<option value="${i + 1}" ${i + 1 === d.week ? 'selected' : ''}>${i + 1}. Hafta</option>`).join('')}</select>` : ''}</div>
-    ${podium(d.rows.filter(r => r.played))}
-    <div class="card">${boardTable(d.rows, { showMove: d.scope === 'overall', kick: d.isOwner ? r => r.id !== ME.id ? `<button class="btn sm ghost danger" data-kick="${r.id}">Çıkar</button>` : '' : null })}</div>`;
+    ${liveBanner(d.live)}
+    ${podium(d.rows.filter(r => r.played || r.live))}
+    <div class="card">${boardTable(d.rows, { showMove: d.scope === 'overall', live: d.live, kick: d.isOwner ? r => r.id !== ME.id ? `<button class="btn sm ghost danger" data-kick="${r.id}">Çıkar</button>` : '' : null })}</div>`;
   $('#wk')?.addEventListener('change', e => location.hash = `#/lig/${id}/week/${e.target.value}`);
   $('#copy').addEventListener('click', async () => {
     const msg = `"${d.league.name}" tahmin ligine katıl! ${inviteUrl} adresinden giriş yap, Özel Ligler sayfasında şu kodu gir: ${d.league.code}`;
@@ -516,8 +545,8 @@ async function pMatch(id) {
   view.innerHTML = `
   <div class="card hero"><div class="muted" style="text-align:center;margin-bottom:10px">${m.week}. Hafta · ${fmtDT(m.kickoff)}${m.venue ? ' · ' + esc(m.venue) : ''} ${statusChip(m)}</div>
     <div class="mhead"><div>${tbH(m, 'lg')}<div class="tn">${esc(m.home_name)}</div><div class="muted">${d.teams.home.pos}. sıra · ${formDots(d.teams.home.form)}</div></div>
-      <div><div class="sc">${m.finished ? `${m.home_score} - ${m.away_score}` : 'vs'}</div>
-        ${m.finished ? '<span class="chip">Maç sonu</span>' : m.locked ? '<span class="chip live">Oynanıyor</span>' : `<span class="chip live">Kilitlenmesine ${countdown(m.kickoff)}</span>`}</div>
+      <div><div class="sc">${m.finished ? `${m.home_score} - ${m.away_score}` : m.live ? `<span class="lsc">${m.live.home} - ${m.live.away}</span>` : 'vs'}</div>
+        ${m.finished ? '<span class="chip">Maç sonu</span>' : m.live ? `<span class="chip onair"><i></i>${liveMin(m.live)}</span>` : m.locked ? '<span class="chip live">Oynanıyor</span>' : `<span class="chip live">Kilitlenmesine ${countdown(m.kickoff)}</span>`}</div>
       <div>${tbA(m, 'lg')}<div class="tn">${esc(m.away_name)}</div><div class="muted">${d.teams.away.pos}. sıra · ${formDots(d.teams.away.form)}</div></div></div>
     <div style="text-align:center;margin-top:14px">${m.my ? `Senin tahminin: <b>${m.my.home} - ${m.my.away}</b>${m.my.joker ? ' <span class="chip" style="color:var(--gold)">JOKER</span>' : ''} ${ptsChip(m.my)}`
       : m.locked ? '<span class="muted">Bu maça tahmin yapmadın.</span>' : `<a class="btn sm pri" href="#/tahmin/${m.week}">Tahmin yap</a>`}</div></div>

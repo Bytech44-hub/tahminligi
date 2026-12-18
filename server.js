@@ -4,7 +4,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { db, tx, getSettings, setSetting, NUMERIC_SETTINGS, TEXT_SETTINGS } from './db.js';
-import { recalcMatch, recalcAll, seasonPoints } from './scoring.js';
+import { recalcMatch, recalcAll, seasonPoints, basePoints } from './scoring.js';
+import { startLive, liveScores, liveState } from './live.js';
 import { teamTable, sortedTable, suggestScore } from './stats.js';
 import { hashPw, checkPw, randomColor } from './auth.js';
 import { cloudEnabled, flush } from './cloud.js';
@@ -91,7 +92,49 @@ function distribution(matchId) {
   return d;
 }
 
-function leaderboard({ scope = 'overall', week, month, league, excludeWeek, withMove = true } = {}) {
+const rankRows = rows => {
+  rows.sort((a, b) => b.pts - a.pts || b.exact - a.exact || b.diff - a.diff || a.display_name.localeCompare(b.display_name, 'tr'));
+  let rank = 0, prev = null;
+  rows.forEach((r, i) => {
+    if (!prev || r.pts !== prev.pts || r.exact !== prev.exact) rank = i + 1;
+    r.rank = rank; prev = r;
+  });
+};
+
+/** Oynanan maçlar varsa geçici puanları sıralamaya ekler (r.live), sırayı yeniden hesaplar (r.liveMove). */
+function applyLive(rows, { scope, week, month, league }) {
+  if (!liveScores.size) return false;
+  const ids = [...liveScores.keys()];
+  const ms = db.prepare(`SELECT id, week, strftime('%Y-%m', kickoff, '+3 hours') ym FROM matches
+    WHERE home_score IS NULL AND id IN (${ids.map(() => '?').join(',')})`).all(...ids)
+    .filter(m => scope === 'overall' || (scope === 'week' && m.week === Number(week)) || (scope === 'month' && m.ym === String(month)));
+  if (!ms.length) return false;
+  const s = getSettings();
+  const preds = db.prepare(`SELECT p.user_id, p.match_id, p.home, p.away, p.joker FROM predictions p
+    ${league ? 'JOIN league_members lm ON lm.user_id = p.user_id AND lm.league_id = ?' : ''}
+    WHERE p.points IS NULL AND p.match_id IN (${ms.map(() => '?').join(',')})`).all(...(league ? [league] : []), ...ms.map(m => m.id));
+  const byUser = new Map();
+  for (const p of preds) byUser.set(p.user_id, (byUser.get(p.user_id) || 0) + livePoints(p, liveScores.get(p.match_id), s).points);
+  const have = new Set(rows.map(r => r.id));
+  for (const id of byUser.keys()) {
+    if (have.has(id)) continue;
+    const u = db.prepare('SELECT id, username, display_name, color FROM users WHERE id = ?').get(id);
+    if (u) rows.push({ ...u, pts: 0, exact: 0, diff: 0, res: 0, played: 0, sur: 0, season: 0, rank: null });
+  }
+  for (const r of rows) { r.baseRank = r.rank; r.live = byUser.get(r.id) || 0; r.pts += r.live; }
+  rankRows(rows);
+  for (const r of rows) r.liveMove = r.baseRank ? r.baseRank - r.rank : null;
+  rows.live = true;
+  return true;
+}
+
+/** Şu an oynanan maçların haftası (yoksa null) */
+const liveWeek = () => {
+  const ids = [...liveScores.keys()];
+  return ids.length ? db.prepare(`SELECT MAX(week) w FROM matches WHERE id IN (${ids.map(() => '?').join(',')})`).get(...ids).w : null;
+};
+
+function leaderboard({ scope = 'overall', week, month, league, excludeWeek, withMove = true, live = false } = {}) {
   const s = getSettings();
   const cond = ['p.points IS NOT NULL'], params = [];
   if (scope === 'week') { cond.push('m.week = ?'); params.push(Number(week)); }
@@ -111,12 +154,7 @@ function leaderboard({ scope = 'overall', week, month, league, excludeWeek, with
     for (const r of rows) { r.season = seasonPoints(bets.get(r.id), s); r.pts += r.season; }
   }
   if (!league) rows = rows.filter(r => r.played > 0 || r.season > 0);
-  rows.sort((a, b) => b.pts - a.pts || b.exact - a.exact || b.diff - a.diff || a.display_name.localeCompare(b.display_name, 'tr'));
-  let rank = 0, prev = null;
-  rows.forEach((r, i) => {
-    if (!prev || r.pts !== prev.pts || r.exact !== prev.exact) rank = i + 1;
-    r.rank = rank; prev = r;
-  });
+  rankRows(rows);
   if (scope === 'overall' && withMove) {
     const lw = lastFinishedWeek();
     if (lw > 1) {
@@ -124,6 +162,7 @@ function leaderboard({ scope = 'overall', week, month, league, excludeWeek, with
       for (const r of rows) r.move = before.has(r.id) ? before.get(r.id) - r.rank : null;
     }
   }
+  if (live) applyLive(rows, { scope, week, month, league });
   return rows;
 }
 
@@ -143,11 +182,21 @@ function weekWinners() {
     .map(w => ({ ...w, users: w.users.map(id => users.get(id)).filter(Boolean) }));
 }
 
+/** Canlı skora göre geçici puan (sürpriz bonusu maç bitince hesaplanır). */
+function livePoints(p, live, s = getSettings()) {
+  if (!p || !live) return null;
+  const b = basePoints(p, live, s);
+  return { points: b.pts * (p.joker ? 2 : 1), kind: b.kind };
+}
+
 function shapeMatch(m, my, extra = {}) {
   const locked = isLocked(m);
+  const finished = isFinished(m);
+  const live = finished ? null : liveScores.get(m.id) || null;
   return {
-    ...m, locked, finished: isFinished(m),
-    my: my ? { home: my.home, away: my.away, joker: !!my.joker, points: my.points, kind: my.kind, surprise: !!my.surprise } : null,
+    ...m, locked, finished, live,
+    my: my ? { home: my.home, away: my.away, joker: !!my.joker, points: my.points, kind: my.kind, surprise: !!my.surprise,
+      live: livePoints(my, live) } : null,
     ...extra
   };
 }
@@ -260,8 +309,8 @@ route('GET', '/api/teams', () => ({ teams: db.prepare('SELECT * FROM teams ORDER
 
 route('GET', '/api/dashboard', ({ user }) => {
   const cw = currentWeek();
-  const board = leaderboard();
-  const weekBoard = leaderboard({ scope: 'week', week: cw });
+  const board = leaderboard({ live: true });
+  const weekBoard = leaderboard({ scope: 'week', week: liveWeek() || cw, live: true });
   const matches = weekDetail(cw, user);
   const open = matches.filter(m => !m.locked);
   const missing = open.filter(m => !m.my);
@@ -274,7 +323,7 @@ route('GET', '/api/dashboard', ({ user }) => {
     .all(user.id, ...recent.map(m => m.id)).map(p => [p.match_id, p]));
   return {
     week: cw, maxWeek: maxWeek(),
-    me: board.find(r => r.id === user.id) || null, players: board.length,
+    me: board.find(r => r.id === user.id) || null, players: board.length, live: !!board.live,
     meWeek: weekBoard.find(r => r.id === user.id) || null,
     top: board.slice(0, 8),
     matches, missing: missing.length, open: open.length,
@@ -352,7 +401,8 @@ route('GET', '/api/matches/:id', ({ user, params }) => {
     suggest: suggestScore(table, m.home_id, m.away_id),
     teams: { home: { ...ht, pos: pos.get(m.home_id) }, away: { ...at, pos: pos.get(m.away_id) } },
     last: { home: lastOf(m.home_id), away: lastOf(m.away_id) },
-    meetings, preds, comments
+    meetings, comments,
+    preds: preds.map(p => ({ ...p, live: p.points == null ? livePoints(p, liveScores.get(m.id)) : null }))
   };
 });
 
@@ -371,10 +421,10 @@ route('GET', '/api/leaderboard', ({ user, query }) => {
   if (league && !db.prepare('SELECT 1 FROM league_members WHERE league_id = ? AND user_id = ?').get(league, user.id)) fail('Bu lige üye değilsiniz.', 403);
   const months = db.prepare("SELECT DISTINCT strftime('%Y-%m', kickoff, '+3 hours') m FROM matches WHERE home_score IS NOT NULL ORDER BY m").all().map(r => r.m);
   const lfw = lastFinishedWeek();
-  const week = Number(query.week) || lfw || 1;
+  const week = Number(query.week) || liveWeek() || lfw || 1;
   const month = query.month || months.at(-1) || '';
-  return { scope, week, month, months, lastWeek: lfw, maxWeek: maxWeek(), leagues: myLeagues(user.id),
-    rows: leaderboard({ scope, week, month, league }) };
+  const rows = leaderboard({ scope, week, month, league, live: true });
+  return { scope, week, month, months, lastWeek: lfw, maxWeek: maxWeek(), leagues: myLeagues(user.id), rows, live: !!rows.live };
 });
 
 route('GET', '/api/standings', () => ({ table: sortedTable(teamTable()) }));
@@ -468,9 +518,9 @@ route('GET', '/api/leagues/:id', ({ user, params, query }) => {
   if (!l) fail('Lig bulunamadı.', 404);
   if (!db.prepare('SELECT 1 FROM league_members WHERE league_id = ? AND user_id = ?').get(l.id, user.id)) fail('Bu lige üye değilsiniz.', 403);
   const scope = query.scope === 'week' ? 'week' : 'overall';
-  const week = Number(query.week) || lastFinishedWeek() || 1;
-  return { league: l, isOwner: l.owner_id === user.id, scope, week, maxWeek: maxWeek(),
-    rows: leaderboard({ scope, week, league: l.id }) };
+  const week = Number(query.week) || liveWeek() || lastFinishedWeek() || 1;
+  const rows = leaderboard({ scope, week, league: l.id, live: true });
+  return { league: l, isOwner: l.owner_id === user.id, scope, week, maxWeek: maxWeek(), rows, live: !!rows.live };
 });
 
 route('POST', '/api/leagues/:id/leave', ({ user, params }) => {
@@ -527,7 +577,8 @@ route('GET', '/api/admin/overview', () => ({
   teams: db.prepare('SELECT * FROM teams ORDER BY name').all(),
   users: db.prepare(`SELECT u.id, u.username, u.display_name, u.is_admin, u.created_at, (SELECT COUNT(*) FROM predictions WHERE user_id = u.id) preds
     FROM users u ORDER BY u.id`).all(),
-  maxWeek: maxWeek(), current: currentWeek(), sync: { ...syncState, lastFull: getSettings().sync_last_full || null, season: seasonName(), disabled: process.env.SYNC === '0' }
+  maxWeek: maxWeek(), current: currentWeek(), sync: { ...syncState, lastFull: getSettings().sync_last_full || null, season: seasonName(), disabled: process.env.SYNC === '0' },
+  live: { ...liveState, count: liveScores.size }
 }), A);
 
 route('GET', '/api/admin/sync', () => ({ ...syncState, lastFull: getSettings().sync_last_full || null }), A);
@@ -686,4 +737,4 @@ if (cloudEnabled && !db.prepare('SELECT 1 FROM users WHERE is_admin = 1').get())
 // Sunucu kapatılırken bekleyen kayıtları yaz
 process.on('SIGTERM', () => flush().catch(e => console.error(e.message)).finally(() => process.exit(0)));
 
-server.listen(PORT, () => { console.log(`TahminLigi çalışıyor → http://localhost:${PORT}`); startSync(); });
+server.listen(PORT, () => { console.log(`TahminLigi çalışıyor → http://localhost:${PORT}`); startSync(); startLive(); });

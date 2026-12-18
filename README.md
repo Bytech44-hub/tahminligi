@@ -35,6 +35,8 @@ Port: `PORT=8080 npm start`. Veritabanı: `data/tahminligi.db` (`DB_PATH` ile de
 Süper Lig fikstürü, maç saatleri, stadyumlar, takım logoları ve sonuçlar TheSportsDB'den çekilir (`sync.js`):
 - İlk açılışta ve günde bir **tam eşitleme** (~4 dk; ücretsiz anahtar dakikada ~10 istek kabul ediyor).
 - 10 dakikada bir **güncel haftalar** yenilenir; maç bitince skor gelir ve puanlar otomatik hesaplanır.
+- **Canlı skor** (`live.js`): maç oynanırken ESPN'in açık skor tablosundan dakikada bir skor ve dakika alınır. Kartlarda kırmızı CANLI rozeti ve tahminin "şu an" kaç puan getirdiği görünür, açık sayfa kendini yeniler. Maç bitince son skor yazılır, puanlar hemen hesaplanır (TheSportsDB farklı sonuç getirirse onunki geçerli olur). Kapatmak için `LIVE=0`.
+- **Canlı sıralama**: maç oynanırken genel, haftalık, aylık ve özel lig sıralamaları geçici puanlarla yeniden dizilir (kırmızı "+N", canlı yer değişimi okları). Maç bitince puanlar kesinleşir.
 - Ertelenen/saati değişen maçlar otomatik güncellenir. Yönetim → Sonuçlar'dan elle tetiklenebilir.
 - Ayarlar (ortam değişkeni): `SYNC=0` (kapat, örnek fikstür), `TSDB_KEY` (premium anahtar), `TSDB_SEASON` (ör. `2026-2027`), `SYNC_INTERVAL_MIN`.
 - `--use-system-ca` bayrağı, HTTPS trafiğini denetleyen antivirüs/proxy sertifikalarına güvenmek için gereklidir (npm betikleri ve `baslat.bat` içinde var).
