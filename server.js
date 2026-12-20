@@ -69,13 +69,23 @@ const MATCH_SQL = `SELECT m.id, m.week, m.kickoff, m.home_score, m.away_score, m
 const maxWeek = () => db.prepare('SELECT MAX(week) w FROM matches').get().w || 1;
 const lastFinishedWeek = () => db.prepare('SELECT MAX(week) w FROM matches WHERE home_score IS NOT NULL').get().w || 0;
 
-// Güncel hafta: sıradaki 9 maçta en çok geçen hafta (ertelenmiş tekil maçlar haftayı kaydırmasın)
-function currentWeek() {
-  const rows = db.prepare("SELECT week FROM matches WHERE kickoff > ? AND status <> 'PST' ORDER BY kickoff LIMIT 9").all(nowIso());
-  if (!rows.length) return maxWeek();
-  const cnt = {};
-  for (const r of rows) cnt[r.week] = (cnt[r.week] || 0) + 1;
-  return Number(Object.entries(cnt).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0]);
+// Güncel hafta: son maçı bitene kadar aynı haftada kalır, sonra sıradakine geçer.
+// Haftanın ortanca tarihinden 4 günden fazla sapan (ertelenmiş/öne alınmış) maçlar haftayı tutmaz;
+// sonucu gelmeyen maç da başlangıcından 4 saat sonra bitmiş sayılır.
+function currentWeek(now = Date.now()) {
+  const rows = db.prepare("SELECT week, kickoff, home_score FROM matches WHERE status <> 'PST' ORDER BY kickoff").all();
+  const weeks = new Map();
+  for (const r of rows) {
+    if (!weeks.has(r.week)) weeks.set(r.week, []);
+    weeks.get(r.week).push({ t: Date.parse(r.kickoff), done: isFinished(r) });
+  }
+  let best = null;
+  for (const [week, ms] of weeks) {
+    const mid = ms[ms.length >> 1].t;
+    const pending = ms.some(m => !m.done && m.t > now - 4 * 36e5 && Math.abs(m.t - mid) <= 4 * 864e5);
+    if (pending && (!best || mid < best.mid || (mid === best.mid && week < best.week))) best = { week, mid };
+  }
+  return best ? best.week : maxWeek();
 }
 
 function distribution(matchId) {
