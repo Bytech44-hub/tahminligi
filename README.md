@@ -27,7 +27,7 @@ Port: `PORT=8080 npm start`. Veritabanı: `data/tahminligi.db` (`DB_PATH` ile de
 - **İstatistik önerisi**: Poisson modeliyle beklenen gol, en olası skor ve 1/X/2 olasılıkları; "boşları öneriyle doldur".
 - **Puan durumu**: sonuçlardan otomatik lig tablosu ve form.
 - **Profil**: haftalık puan grafiği (ortalamaya karşı), tahmin dağılımı, rozetler, kafa kafaya karşılaştırma.
-- **Yönetim**: sonuç girişi (puanlar anında hesaplanır), maç saati değiştirme/ekleme/silme, puan ayarları, sezon sonucu, takım adları/renkleri, yönetici atama.
+- **Yönetim**: sonuç girişi (puanlar anında hesaplanır), maç saati değiştirme/ekleme/silme, puan ayarları, sezon sonucu, takım adları/renkleri, yönetici atama, üyenin görünen adını değiştirme, şifre sıfırlama, üye silme, tüm özel ligleri ve sıralamalarını görme.
 - Açık/koyu tema, mobil uyumlu, kaydedilmemiş tahmin uyarısı, geri sayımlar.
 
 ## Gerçek fikstür (otomatik)

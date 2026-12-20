@@ -430,7 +430,8 @@ async function pLeague(id, scope = 'overall', week = '') {
   setTitle(d.league.name);
   const inviteUrl = `${location.origin}/#/ligler`;
   view.innerHTML = `<div class="row between"><div><h1>${esc(d.league.name)}</h1><p class="sub">Kurucu: ${esc(d.league.owner)} · ${d.rows.length} üye</p></div>
-    <button class="btn sm danger" id="leave">${d.isOwner ? 'Ligi sil' : 'Ligden ayrıl'}</button></div>
+    ${d.isMember ? `<button class="btn sm danger" id="leave">${d.isOwner ? 'Ligi sil' : 'Ligden ayrıl'}</button>` : '<a class="btn sm" href="#/admin/ligler">‹ Tüm ligler</a>'}</div>
+    ${d.isMember ? '' : '<div class="alert ok">Bu ligi yönetici olarak görüntülüyorsun; üyesi değilsin.</div>'}
     <div class="card" style="margin-bottom:16px"><div class="row between"><div class="row"><span class="muted">Davet kodu</span><span class="code">${esc(d.league.code)}</span></div>
       <button class="btn sm" id="copy">Davet mesajını kopyala</button></div></div>
     <div class="row between" style="margin-bottom:12px"><div class="tabs"><a href="#/lig/${id}" class="${d.scope === 'overall' ? 'on' : ''}">Genel</a><a href="#/lig/${id}/week/${d.week}" class="${d.scope === 'week' ? 'on' : ''}">Haftalık</a></div>
@@ -443,7 +444,7 @@ async function pLeague(id, scope = 'overall', week = '') {
     const msg = `"${d.league.name}" tahmin ligine katıl! ${inviteUrl} adresinden giriş yap, Özel Ligler sayfasında şu kodu gir: ${d.league.code}`;
     try { await navigator.clipboard.writeText(msg); toast('Davet mesajı kopyalandı'); } catch { prompt('Kopyalayın:', msg); }
   });
-  $('#leave').addEventListener('click', async () => {
+  $('#leave')?.addEventListener('click', async () => {
     if (!confirm(d.isOwner ? 'Lig tamamen silinecek. Emin misin?' : 'Ligden ayrılmak istediğine emin misin?')) return;
     await api(`/api/leagues/${id}/leave`, { method: 'POST' }); toast(d.isOwner ? 'Lig silindi' : 'Ligden ayrıldın'); location.hash = '#/ligler';
   });
@@ -645,7 +646,7 @@ async function pAdmin(tab = 'sonuclar', arg = '') {
   if (!ME?.is_admin) { view.innerHTML = '<div class="card err">Yönetici yetkisi gerekli.</div>'; return; }
   setTitle('Yönetim');
   const o = await api('/api/admin/overview');
-  const T = [['sonuclar', 'Sonuçlar & Fikstür'], ['ayarlar', 'Puan & Sezon'], ['takimlar', 'Takımlar'], ['kullanicilar', 'Kullanıcılar']];
+  const T = [['sonuclar', 'Sonuçlar & Fikstür'], ['ayarlar', 'Puan & Sezon'], ['takimlar', 'Takımlar'], ['kullanicilar', 'Kullanıcılar'], ['ligler', 'Özel Ligler']];
   view.innerHTML = `<h1>Yönetim</h1><p class="sub">Sonuç girildiğinde puanlar anında yeniden hesaplanır.</p>
     <div class="tabs" style="margin-bottom:16px">${T.map(([k, t]) => `<a href="#/admin/${k}" class="${k === tab ? 'on' : ''}">${t}</a>`).join('')}</div><div id="adm"></div>`;
   const box = $('#adm');
@@ -739,16 +740,45 @@ async function pAdmin(tab = 'sonuclar', arg = '') {
   }
 
   if (tab === 'kullanicilar') {
-    box.innerHTML = `<div class="card"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Kullanıcı</th><th>Kayıt</th><th class="num">Tahmin</th><th>Rol</th><th></th></tr></thead><tbody>
+    box.innerHTML = `<div id="pwbox"></div><div class="card"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Kullanıcı</th><th>Kayıt</th><th class="num">Tahmin</th><th>Rol</th><th></th></tr></thead><tbody>
       ${o.users.map(u => `<tr><td><a href="#/profil/${u.id}">${esc(u.display_name)}</a> <span class="muted">@${esc(u.username)}</span></td><td>${new Date(u.created_at.replace(' ', 'T') + 'Z').toLocaleDateString('tr-TR')}</td>
         <td class="num">${u.preds}</td><td>${u.is_admin ? '<span class="chip live">Yönetici</span>' : 'Oyuncu'}</td>
-        <td>${u.id === ME.id ? '' : `<button class="btn sm ghost" data-u="${u.id}" data-v="${u.is_admin ? 0 : 1}">${u.is_admin ? 'Yöneticilikten al' : 'Yönetici yap'}</button>`}</td></tr>`).join('')}
+        <td><button class="btn sm ghost" data-act="name" data-id="${u.id}">Adı değiştir</button>${u.id === ME.id ? '' : `<button class="btn sm ghost" data-act="pw" data-id="${u.id}">Şifre sıfırla</button><button class="btn sm ghost" data-act="admin" data-id="${u.id}">${u.is_admin ? 'Yöneticilikten al' : 'Yönetici yap'}</button>${u.is_admin ? '' : `<button class="btn sm ghost danger" data-act="del" data-id="${u.id}">Üyeyi sil</button>`}`}</td></tr>`).join('')}
       </tbody></table></div></div>`;
     box.addEventListener('click', async e => {
-      const b = e.target.closest('[data-u]'); if (!b) return;
-      try { await api(`/api/admin/users/${b.dataset.u}/admin`, { method: 'POST', body: { is_admin: +b.dataset.v } }); router(); }
-      catch (err) { toast(err.message, 'err'); }
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      const u = o.users.find(x => x.id === +b.dataset.id), url = '/api/admin/users/' + u.id, who = `${u.display_name} (@${u.username})`;
+      try {
+        if (b.dataset.act === 'name') {
+          const name = prompt(`@${u.username} için yeni görünen ad:`, u.display_name)?.trim();
+          if (!name || name === u.display_name) return;
+          await api(url + '/name', { method: 'POST', body: { display_name: name } });
+          if (u.id === ME.id) { ME.display_name = name; renderChrome(); }
+          toast('Ad değiştirildi'); router();
+        } else if (b.dataset.act === 'pw') {
+          if (!confirm(`${who} için yeni geçici şifre oluşturulacak. Eski şifresi geçersiz olacak ve açık oturumları kapanacak. Devam edilsin mi?`)) return;
+          const { password } = await api(url + '/password', { method: 'POST' });
+          $('#pwbox').innerHTML = `<div class="card" style="margin-bottom:16px"><h2>${esc(who)} için geçici şifre</h2>
+            <div class="row"><span class="code" style="letter-spacing:.04em">${esc(password)}</span><button class="btn sm" id="pwcopy">Kopyala</button></div>
+            <p class="muted" style="font-size:13px;margin:10px 0 0">Bu şifre bir daha gösterilmez. Üyeye ilet; girişten sonra profilinden kendi şifresini belirlesin.</p></div>`;
+          $('#pwcopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(password); toast('Şifre kopyalandı'); } catch { prompt('Kopyalayın:', password); } });
+          $('#pwbox').scrollIntoView({ block: 'center' });
+        } else if (b.dataset.act === 'admin') {
+          await api(url + '/admin', { method: 'POST', body: { is_admin: u.is_admin ? 0 : 1 } }); router();
+        } else if (b.dataset.act === 'del') {
+          if (!confirm(`${who} ve ${u.preds} tahmini, yorumları, sezon tahmini kalıcı olarak silinecek. Kurduğu ligler en eski üyeye devredilir; başka üyesi olmayan ligleri silinir. Bu işlem geri alınamaz. Emin misiniz?`)) return;
+          await api(url, { method: 'DELETE' }); toast('Üye silindi'); router();
+        }
+      } catch (err) { toast(err.message, 'err'); }
     });
+  }
+
+  if (tab === 'ligler') {
+    const { leagues } = await api('/api/admin/leagues');
+    box.innerHTML = `<div class="card"><h2>Tüm özel ligler (${leagues.length})</h2><p class="muted" style="font-size:13px">Sıralamayı görmek için lige tıkla.</p>
+      <div class="list">${leagues.map(l => `<a class="li" href="#/lig/${l.id}"><span class="grow"><b>${esc(l.name)}</b><br>
+        <span class="muted" style="font-size:13px">Kurucu: ${esc(l.owner)} · ${l.members} üye · Lider: ${l.leader ? `${esc(l.leader.name)} (${l.leader.pts})` : '–'}</span></span>
+        <span class="chip">${esc(l.code)}</span></a>`).join('') || '<div class="empty">Henüz özel lig kurulmamış.</div>'}</div></div>`;
   }
 }
 

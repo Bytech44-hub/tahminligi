@@ -526,11 +526,12 @@ route('POST', '/api/leagues/join', ({ user, body }) => {
 route('GET', '/api/leagues/:id', ({ user, params, query }) => {
   const l = db.prepare('SELECT l.*, u.display_name owner FROM leagues l JOIN users u ON u.id = l.owner_id WHERE l.id = ?').get(Number(params.id));
   if (!l) fail('Lig bulunamadı.', 404);
-  if (!db.prepare('SELECT 1 FROM league_members WHERE league_id = ? AND user_id = ?').get(l.id, user.id)) fail('Bu lige üye değilsiniz.', 403);
+  const isMember = !!db.prepare('SELECT 1 FROM league_members WHERE league_id = ? AND user_id = ?').get(l.id, user.id);
+  if (!isMember && !user.is_admin) fail('Bu lige üye değilsiniz.', 403); // yönetici tüm ligleri görebilir
   const scope = query.scope === 'week' ? 'week' : 'overall';
   const week = Number(query.week) || liveWeek() || lastFinishedWeek() || 1;
   const rows = leaderboard({ scope, week, league: l.id, live: true });
-  return { league: l, isOwner: l.owner_id === user.id, scope, week, maxWeek: maxWeek(), rows, live: !!rows.live };
+  return { league: l, isOwner: l.owner_id === user.id, isMember, scope, week, maxWeek: maxWeek(), rows, live: !!rows.live };
 });
 
 route('POST', '/api/leagues/:id/leave', ({ user, params }) => {
@@ -669,6 +670,53 @@ route('POST', '/api/admin/users/:id/admin', ({ user, params, body }) => {
   db.prepare('UPDATE users SET is_admin = ? WHERE id = ?').run(body.is_admin ? 1 : 0, Number(params.id));
   return { ok: true };
 }, A);
+
+const targetUser = params => db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id)) || fail('Kullanıcı bulunamadı.', 404);
+
+route('POST', '/api/admin/users/:id/name', ({ params, body }) => {
+  const u = targetUser(params), display = String(body.display_name || '').trim();
+  if (display.length < 2 || display.length > 30) fail('Görünen ad 2-30 karakter olmalı.');
+  db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(display, u.id);
+  return { ok: true };
+}, A);
+
+// Geçici şifre üretir (yalnızca bu yanıtta görünür) ve üyenin açık oturumlarını kapatır
+route('POST', '/api/admin/users/:id/password', ({ user, params }) => {
+  const u = targetUser(params);
+  if (u.id === user.id) fail('Kendi şifrenizi profil sayfanızdan değiştirin.');
+  const abc = 'abcdefghjkmnpqrstuvwxyz23456789'; // karışan karakterler (0/o, 1/l/i) yok
+  const password = Array.from({ length: 10 }, () => abc[crypto.randomInt(abc.length)]).join('');
+  const { salt, hash } = hashPw(password);
+  tx(() => {
+    db.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').run(hash, salt, u.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  });
+  return { password };
+}, A);
+
+// Üyeyi tüm kayıtlarıyla siler; kurduğu ligler en eski üyeye devredilir, başka üyesi yoksa silinir
+route('DELETE', '/api/admin/users/:id', ({ user, params }) => {
+  const u = targetUser(params);
+  if (u.id === user.id) fail('Kendi hesabınızı silemezsiniz.');
+  if (u.is_admin) fail('Yönetici silinemez; önce yöneticilikten alın.');
+  tx(() => {
+    for (const l of db.prepare('SELECT id FROM leagues WHERE owner_id = ?').all(u.id)) {
+      const heir = db.prepare('SELECT user_id FROM league_members WHERE league_id = ? AND user_id <> ? ORDER BY joined_at, rowid LIMIT 1').get(l.id, u.id);
+      if (heir) db.prepare('UPDATE leagues SET owner_id = ? WHERE id = ?').run(heir.user_id, l.id);
+    }
+    db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
+  });
+  return { ok: true };
+}, A);
+
+route('GET', '/api/admin/leagues', () => ({
+  leagues: db.prepare(`SELECT l.id, l.name, l.code, l.created_at, l.owner_id, u.display_name owner,
+    (SELECT COUNT(*) FROM league_members WHERE league_id = l.id) members
+    FROM leagues l JOIN users u ON u.id = l.owner_id ORDER BY l.name`).all().map(l => {
+    const top = leaderboard({ league: l.id })[0];
+    return { ...l, leader: top ? { name: top.display_name, pts: top.pts } : null };
+  })
+}), A);
 
 route('POST', '/api/admin/recalc', () => { recalcAll(); return { ok: true }; }, A);
 
